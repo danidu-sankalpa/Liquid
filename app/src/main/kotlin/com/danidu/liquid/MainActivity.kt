@@ -25,6 +25,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -54,7 +55,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -173,8 +181,7 @@ fun LiquidApp() {
   Box(Modifier.fillMaxSize()) {
     // Source layer: everything that should be sampled by the glass controls.
     // It is a SIBLING of the liquid controls (never their ancestor).
-    Box(Modifier.fillMaxSize().liquefiable(liquidState)) {
-      AmbientBackground(Modifier.fillMaxSize())
+    Box(Modifier.fillMaxSize().liquefiable(liquidState).background(Color.Black)) {
       ImageFeed(tab = selectedTab, state = activeList)
     }
 
@@ -242,7 +249,7 @@ fun LiquidApp() {
       }
     }
 
-    // Glass dropdown that pops out of the three-dot button with a spring.
+    // Frosted light dropdown that pops out of the three-dot button with a spring.
     AnimatedVisibility(
       visible = menuOpen,
       modifier = Modifier
@@ -260,46 +267,103 @@ fun LiquidApp() {
         targetScale = 0.5f,
       ) + fadeOut(tween(140)),
     ) {
-      GlassBox(
-        liquidState = liquidState,
-        modifier = Modifier.width(200.dp),
-        shape = RoundedCornerShape(28.dp),
-      ) {
-        Column(Modifier.padding(vertical = 8.dp)) {
-          listOf("Refresh", "Share", "Settings").forEach { label ->
-            Text(
-              text = label,
-              color = Color.White,
-              fontSize = 16.sp,
-              fontWeight = FontWeight.Medium,
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                  menuOpen = false
-                  Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
-                }
-                .padding(horizontal = 24.dp, vertical = 14.dp),
-            )
-          }
-        }
+      FrostedMenu(liquidState) { label ->
+        menuOpen = false
+        Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
       }
     }
 
-    // Bottom capsule navigation: draggable lens indicator with squash & stretch.
-    GlassTabBar(
-      liquidState = liquidState,
-      selected = selectedTab,
-      onSelect = {
-        if (it != selectedTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        selectedTab = it
-      },
-      compact = compact,
+    // Bottom: frosted capsule tab bar + separate round glass button (like the reference).
+    Row(
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .navigationBarsPadding()
-        .padding(horizontal = 32.dp, vertical = 16.dp)
+        .fillMaxWidth()
+        .padding(horizontal = 24.dp, vertical = 16.dp)
         .entrance(240, fromBottom = true),
-    )
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        GlassTabBar(
+          liquidState = liquidState,
+          selected = selectedTab,
+          onSelect = {
+            if (it != selectedTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            selectedTab = it
+          },
+          compact = compact,
+        )
+      }
+      GlassButton(
+        liquidState = liquidState,
+        onClick = { Toast.makeText(context, "New", Toast.LENGTH_SHORT).show() },
+        modifier = Modifier.size(64.dp),
+      ) {
+        Icon(Icons.Default.Add, contentDescription = "New", tint = Color.White, modifier = Modifier.size(28.dp))
+      }
+    }
+  }
+}
+
+/** Light frosted menu card (top icon row, divider, label + trailing icon rows). */
+@Composable
+private fun FrostedMenu(liquidState: LiquidState, onAction: (String) -> Unit) {
+  val menuShape = RoundedCornerShape(28.dp)
+  val ink = Color(0xFF111111)
+  Column(
+    Modifier
+      .width(260.dp)
+      .shadow(
+        24.dp,
+        menuShape,
+        ambientColor = Color.Black.copy(alpha = 0.35f),
+        spotColor = Color.Black.copy(alpha = 0.35f),
+      )
+      .liquid(liquidState) {
+        // Blur-only frost (no lens) + heavy white tint = milky glass card.
+        frost = 28.dp
+        shape = menuShape
+        refraction = 0f
+        curve = 0f
+        edge = 0f
+        tint = Color.White.copy(alpha = 0.86f)
+        saturation = 1.2f
+      }
+      .border(1.dp, Color.White.copy(alpha = 0.9f), menuShape)
+      .padding(vertical = 8.dp),
+  ) {
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+      horizontalArrangement = Arrangement.SpaceAround,
+    ) {
+      listOf(Icons.Default.Favorite to "Like", Icons.Default.Share to "Share", Icons.Default.Person to "People")
+        .forEach { (icon, label) ->
+          Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable { onAction(label) },
+            contentAlignment = Alignment.Center,
+          ) { Icon(icon, contentDescription = label, tint = ink) }
+        }
+    }
+    Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.12f)))
+    listOf(
+      Triple("Refresh", Icons.Default.Refresh, ink),
+      Triple("Favorite", Icons.Default.Star, Color(0xFFFF6A1A)),
+      Triple("Settings", Icons.Default.Settings, ink),
+      Triple("About", Icons.Default.Info, ink),
+    ).forEach { (label, icon, color) ->
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .clickable { onAction(label) }
+          .padding(horizontal = 24.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(text = label, color = ink, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+      }
+    }
   }
 }
 
@@ -369,12 +433,13 @@ private fun GlassBox(
       .liquid(liquidState) {
         this.frost = frost.dp
         this.shape = shape
-        refraction = 0.5f
-        curve = 0.698f
-        edge = 0.077f
-        tint = Color.White.copy(alpha = 0.06f)
+        refraction = 0.315f
+        curve = 0.55f
+        edge = 0.05f
+        // Almost no tint: on a black background a white tint turns the glass gray.
+        tint = Color.White.copy(alpha = 0.02f)
         saturation = 2.0f
-        dispersion = 0.086f
+        dispersion = 0.1f
         contrast = 1.5f
       },
     contentAlignment = contentAlignment,
@@ -404,27 +469,26 @@ private fun GlassTabBar(
   LaunchedEffect(selected) { pos.animateTo(selected.toFloat(), settle) }
 
   val widthFraction by animateFloatAsState(
-    targetValue = if (compact) 0.7f else 1f,
+    targetValue = if (compact) 0.75f else 1f,
     animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
     label = "barWidth",
   )
-  val labelAlpha by animateFloatAsState(if (compact) 0f else 1f, tween(180), label = "labels")
   val barScale by animateFloatAsState(
-    targetValue = if (pressed) 1.04f else 1f,
+    targetValue = if (pressed) 1.03f else 1f,
     animationSpec = BouncySpring,
     label = "barScale",
   )
-  val lensScale by animateFloatAsState(
-    targetValue = if (pressed) 1.14f else 1f,
-    animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessLow),
-    label = "lensScale",
+  val indicatorScale by animateFloatAsState(
+    targetValue = if (pressed) 1.08f else 1f,
+    animationSpec = BouncySpring,
+    label = "indicatorScale",
   )
 
   GlassBox(
     liquidState = liquidState,
     modifier = modifier
       .fillMaxWidth(widthFraction)
-      .height(68.dp)
+      .height(64.dp)
       .graphicsLayer {
         scaleX = barScale
         scaleY = barScale
@@ -473,7 +537,7 @@ private fun GlassTabBar(
           )
         },
     ) {
-      // Liquid lens indicator. It stretches with velocity and swells while pressed/dragged.
+      // Selection indicator: a thin outlined pill (no fill, so a black bar never turns gray).
       if (tabWidthPx > 0f) {
         Box(
           Modifier
@@ -482,21 +546,11 @@ private fun GlassTabBar(
             .width(tabWidthDp)
             .fillMaxHeight()
             .graphicsLayer {
-              val stretch = 1f + (abs(pos.velocity) * 0.12f).coerceAtMost(0.45f)
-              scaleX = stretch * lensScale
-              scaleY = (1f / sqrt(stretch)) * lensScale
+              val stretch = 1f + (abs(pos.velocity) * 0.1f).coerceAtMost(0.35f)
+              scaleX = stretch * indicatorScale
+              scaleY = (1f / sqrt(stretch)) * indicatorScale
             }
-            .liquid(liquidState) {
-              frost = 2.dp
-              shape = CircleShape
-              refraction = 0.6f
-              curve = 0.8f
-              edge = 0.12f
-              tint = Color.White.copy(alpha = 0.14f)
-              saturation = 1.8f
-              dispersion = 0.15f
-              contrast = 1.3f
-            },
+            .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
         )
       }
 
@@ -508,26 +562,14 @@ private fun GlassTabBar(
               .fillMaxHeight()
               .graphicsLayer {
                 val near = 1f - min(1f, abs(pos.value - index))
-                alpha = 0.6f + 0.4f * near
-                val s = 1f + 0.12f * near
+                alpha = 0.55f + 0.45f * near
+                val s = 1f + 0.1f * near
                 scaleX = s
                 scaleY = s
               },
             contentAlignment = Alignment.Center,
           ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              modifier = Modifier.graphicsLayer { translationY = (1f - labelAlpha) * 6.5.dp.toPx() },
-            ) {
-              Icon(tab.icon, contentDescription = tab.title, tint = Color.White, modifier = Modifier.size(22.dp))
-              Text(
-                text = tab.title,
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.graphicsLayer { alpha = labelAlpha },
-              )
-            }
+            Icon(tab.icon, contentDescription = tab.title, tint = Color.White, modifier = Modifier.size(26.dp))
           }
         }
       }
@@ -608,34 +650,5 @@ private fun FakePhoto(seed: Int, modifier: Modifier = Modifier) {
       }
       drawPath(path, Color.Black.copy(alpha = 0.18f + layer * 0.14f))
     }
-  }
-}
-
-/** Colorful gradient with slowly drifting glow blobs: the glass always has moving color to refract. */
-@Composable
-private fun AmbientBackground(modifier: Modifier = Modifier) {
-  val transition = rememberInfiniteTransition(label = "ambient")
-  val phase by transition.animateFloat(
-    initialValue = 0f,
-    targetValue = (2 * PI).toFloat(),
-    animationSpec = infiniteRepeatable(tween(22_000, easing = LinearEasing)),
-    label = "phase",
-  )
-  Canvas(modifier) {
-    val w = size.width
-    val h = size.height
-    drawRect(
-      Brush.verticalGradient(
-        listOf(Color(0xFF1B1464), Color(0xFF6A1B9A), Color(0xFF00695C), Color(0xFF0D47A1)),
-      ),
-    )
-    fun glow(c: Color, cx: Float, cy: Float, r: Float) = drawCircle(
-      brush = Brush.radialGradient(listOf(c.copy(alpha = 0.75f), Color.Transparent), center = Offset(cx, cy), radius = r),
-      radius = r,
-      center = Offset(cx, cy),
-    )
-    glow(Color(0xFFFF6B6B), w * (0.85f + 0.15f * cos(phase)), h * (0.15f + 0.08f * sin(phase)), w * 0.8f)
-    glow(Color(0xFF42E695), w * (0.1f + 0.15f * sin(phase * 1.3f)), h * (0.55f + 0.1f * cos(phase)), w * 0.9f)
-    glow(Color(0xFFFFC371), w * (0.9f - 0.2f * cos(phase * 0.8f)), h * (0.9f - 0.08f * sin(phase * 1.1f)), w * 0.8f)
   }
 }
