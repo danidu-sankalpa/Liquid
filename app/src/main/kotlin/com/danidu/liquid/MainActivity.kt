@@ -72,6 +72,8 @@ class MainActivity : ComponentActivity() {
   }
 }
 
+private const val GLASS_FROST_DP = 15.72f
+
 private data class Tab(val title: String, val icon: ImageVector)
 
 private val tabs = listOf(
@@ -101,14 +103,16 @@ fun LiquidApp() {
 
   BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
 
-  Box(Modifier.fillMaxSize().background(Color.Black)) {
+  Box(Modifier.fillMaxSize()) {
     // Source layer: everything that should be sampled by the glass controls.
     // It is a SIBLING of the liquid controls (never their ancestor).
-    ImageFeed(
-      tab = selectedTab,
-      state = listStates[selectedTab],
-      liquidState = liquidState,
-    )
+    Box(Modifier.fillMaxSize().liquefiable(liquidState)) {
+      AmbientBackground(Modifier.fillMaxSize())
+      ImageFeed(
+        tab = selectedTab,
+        state = listStates[selectedTab],
+      )
+    }
 
     // Top controls: back button + three-dot pill with dropdown.
     Row(
@@ -182,7 +186,6 @@ fun LiquidApp() {
         .padding(horizontal = 32.dp, vertical = 16.dp)
         .fillMaxWidth()
         .height(68.dp),
-      frost = 10,
     ) {
       Row(
         Modifier.fillMaxSize().padding(6.dp),
@@ -222,7 +225,7 @@ private fun GlassBox(
   liquidState: LiquidState,
   modifier: Modifier = Modifier,
   shape: Shape = CircleShape,
-  frost: Int = 6,
+  frost: Float = GLASS_FROST_DP,
   contentAlignment: Alignment = Alignment.TopStart,
   content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
@@ -232,12 +235,13 @@ private fun GlassBox(
       .liquid(liquidState) {
         this.frost = frost.dp
         this.shape = shape
-        refraction = 0.3f
-        curve = 0.5f
-        edge = 0.05f
-        tint = Color.White.copy(alpha = 0.12f)
-        saturation = 1.4f
-        dispersion = 0.1f
+        refraction = 0.5f
+        curve = 0.698f
+        edge = 0.077f
+        tint = Color.White.copy(alpha = 0.06f)
+        saturation = 2.0f
+        dispersion = 0.086f
+        contrast = 1.5f
       },
     contentAlignment = contentAlignment,
     content = content,
@@ -248,11 +252,10 @@ private fun GlassBox(
 private fun ImageFeed(
   tab: Int,
   state: androidx.compose.foundation.lazy.LazyListState,
-  liquidState: LiquidState,
 ) {
   LazyColumn(
     state = state,
-    modifier = Modifier.fillMaxSize().liquefiable(liquidState),
+    modifier = Modifier.fillMaxSize(),
     // Space so the first/last items can scroll out from under the glass bars.
     contentPadding = PaddingValues(top = 96.dp, bottom = 120.dp, start = 16.dp, end = 16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -318,5 +321,27 @@ private fun FakePhoto(seed: Int, modifier: Modifier = Modifier) {
       }
       drawPath(path, Color.Black.copy(alpha = 0.18f + layer * 0.14f))
     }
+  }
+}
+
+/** Colorful gradient + glow blobs so the glass always has something to refract (never flat black/gray). */
+@Composable
+private fun AmbientBackground(modifier: Modifier = Modifier) {
+  Canvas(modifier) {
+    val w = size.width
+    val h = size.height
+    drawRect(
+      Brush.verticalGradient(
+        listOf(Color(0xFF1B1464), Color(0xFF6A1B9A), Color(0xFF00695C), Color(0xFF0D47A1)),
+      ),
+    )
+    fun glow(c: Color, cx: Float, cy: Float, r: Float) = drawCircle(
+      brush = Brush.radialGradient(listOf(c.copy(alpha = 0.75f), Color.Transparent), center = Offset(cx, cy), radius = r),
+      radius = r,
+      center = Offset(cx, cy),
+    )
+    glow(Color(0xFFFF6B6B), w * 0.85f, h * 0.15f, w * 0.8f)
+    glow(Color(0xFF42E695), w * 0.1f, h * 0.55f, w * 0.9f)
+    glow(Color(0xFFFFC371), w * 0.9f, h * 0.9f, w * 0.8f)
   }
 }
