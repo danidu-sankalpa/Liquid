@@ -75,6 +75,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -154,6 +155,7 @@ fun LiquidApp() {
   var selectedTab by remember { mutableIntStateOf(0) }
   val listStates = tabs.map { rememberLazyListState() }
   var menuOpen by remember { mutableStateOf(false) }
+  var compact by remember { mutableStateOf(false) }
   val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
   val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -163,6 +165,23 @@ fun LiquidApp() {
   }
 
   val activeList = listStates[selectedTab]
+
+  // Scrolling down shrinks the bottom bar into a compact pill, scrolling up expands it again (iOS style).
+  LaunchedEffect(activeList) {
+    var lastIndex = activeList.firstVisibleItemIndex
+    var lastOffset = activeList.firstVisibleItemScrollOffset
+    snapshotFlow { activeList.firstVisibleItemIndex to activeList.firstVisibleItemScrollOffset }
+      .collect { (index, offset) ->
+        val delta = (index - lastIndex) * 10_000 + (offset - lastOffset)
+        when {
+          index == 0 && offset < 10 -> compact = false
+          delta > 8 -> compact = true
+          delta < -8 -> compact = false
+        }
+        lastIndex = index
+        lastOffset = offset
+      }
+  }
 
   Box(Modifier.fillMaxSize()) {
     // Source layer: everything that should be sampled by the glass controls.
@@ -203,14 +222,20 @@ fun LiquidApp() {
 
       GlassBox(
         liquidState = liquidState,
-        modifier = Modifier.entrance(80).width(120.dp).height(48.dp),
+        modifier = Modifier
+          .entrance(80)
+          .height(48.dp)
+          .animateContentSize(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow)),
       ) {
-        Text(
-          text = tabs[selectedTab].title,
-          color = Color.White,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 16.sp,
-        )
+        AnimatedContent(targetState = selectedTab, label = "title") { tab ->
+          Text(
+            text = tabs[tab].title,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 13.dp),
+          )
+        }
       }
 
       GlassButton(
@@ -218,7 +243,12 @@ fun LiquidApp() {
         onClick = { menuOpen = !menuOpen },
         modifier = Modifier.entrance(160).width(72.dp).height(48.dp),
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        val spread by animateFloatAsState(
+          targetValue = if (menuOpen) 8f else 5f,
+          animationSpec = BouncySpring,
+          label = "dots",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(spread.dp)) {
           repeat(3) { Box(Modifier.size(6.dp).background(Color.White, CircleShape)) }
         }
       }
@@ -267,6 +297,7 @@ fun LiquidApp() {
             if (it != selectedTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             selectedTab = it
           },
+          compact = compact,
         )
       }
       GlassButton(
@@ -426,6 +457,7 @@ private fun GlassTabBar(
   liquidState: LiquidState,
   selected: Int,
   onSelect: (Int) -> Unit,
+  compact: Boolean,
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
@@ -433,41 +465,74 @@ private fun GlassTabBar(
   val padPx = with(density) { 6.dp.toPx() }
   val last = tabs.lastIndex
   var barWidthPx by remember { mutableIntStateOf(0) }
+  var pressed by remember { mutableStateOf(false) }
   // Indicator position in "tab index" units. `pos` is animated, `dragPos` follows the finger directly.
   val pos = remember { Animatable(selected.toFloat()) }
   var dragging by remember { mutableStateOf(false) }
   var dragPos by remember { mutableFloatStateOf(selected.toFloat()) }
   val tabWidthPx = if (barWidthPx > 0) (barWidthPx - 2 * padPx) / tabs.size else 0f
   val tabWidthDp = with(density) { tabWidthPx.toDp() }
-  // Barely bouncy so the indicator never overshoots outside the bar.
-  val settle = spring<Float>(dampingRatio = 0.85f, stiffness = 380f)
+  // Gestures read the live width, so they are not restarted while the bar animates its size.
+  val tabWidthState = rememberUpdatedState(tabWidthPx)
+  val settle = spring<Float>(dampingRatio = 0.7f, stiffness = 320f)
 
   LaunchedEffect(selected) { pos.animateTo(selected.toFloat(), settle) }
 
+  val widthFraction by animateFloatAsState(
+    targetValue = if (compact) 0.75f else 1f,
+    animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
+    label = "barWidth",
+  )
+  val barScale by animateFloatAsState(
+    targetValue = if (pressed) 1.03f else 1f,
+    animationSpec = BouncySpring,
+    label = "barScale",
+  )
+  // Uniform swell (no squash) while the finger is down.
+  val indicatorScale by animateFloatAsState(
+    targetValue = if (pressed) 1.06f else 1f,
+    animationSpec = BouncySpring,
+    label = "indicatorScale",
+  )
+
   GlassBox(
     liquidState = liquidState,
-    modifier = modifier.fillMaxWidth().height(64.dp),
+    modifier = modifier
+      .fillMaxWidth(widthFraction)
+      .height(64.dp)
+      .graphicsLayer {
+        scaleX = barScale
+        scaleY = barScale
+      },
     contentAlignment = Alignment.TopStart,
   ) {
     Box(
       Modifier
         .fillMaxSize()
         .onSizeChanged { barWidthPx = it.width }
-        .pointerInput(tabWidthPx) {
-          if (tabWidthPx <= 0f) return@pointerInput
-          detectTapGestures { offset ->
-            onSelect(((offset.x - padPx) / tabWidthPx).toInt().coerceIn(0, last))
-          }
+        .pointerInput(Unit) {
+          detectTapGestures(
+            onPress = {
+              pressed = true
+              tryAwaitRelease()
+              pressed = false
+            },
+            onTap = { offset ->
+              val w = tabWidthState.value
+              if (w > 0f) onSelect(((offset.x - padPx) / w).toInt().coerceIn(0, last))
+            },
+          )
         }
-        .pointerInput(tabWidthPx) {
-          if (tabWidthPx <= 0f) return@pointerInput
+        .pointerInput(Unit) {
           detectHorizontalDragGestures(
             onDragStart = {
               dragPos = pos.value
               dragging = true
+              pressed = true
             },
             onDragEnd = {
               dragging = false
+              pressed = false
               val target = dragPos.roundToInt().coerceIn(0, last)
               scope.launch {
                 pos.snapTo(dragPos)
@@ -475,15 +540,20 @@ private fun GlassTabBar(
                 pos.animateTo(target.toFloat(), settle)
               }
             },
-            onDragCancel = { dragging = false },
+            onDragCancel = {
+              dragging = false
+              pressed = false
+            },
             onHorizontalDrag = { change, dragAmount ->
               change.consume()
-              dragPos = (dragPos + dragAmount / tabWidthPx).coerceIn(0f, last.toFloat())
+              val w = tabWidthState.value
+              if (w > 0f) dragPos = (dragPos + dragAmount / w).coerceIn(0f, last.toFloat())
             },
           )
         },
     ) {
-      // Selection indicator: a thin outlined pill. Fixed size (no squash/stretch) and clamped inside the bar.
+      // Selection indicator: thin outlined pill, clamped inside the bar.
+      // A small horizontal stretch while it travels between tabs gives a soft "liquid" feel.
       if (tabWidthPx > 0f) {
         Box(
           Modifier
@@ -494,6 +564,11 @@ private fun GlassTabBar(
             }
             .width(tabWidthDp)
             .fillMaxHeight()
+            .graphicsLayer {
+              val stretch = 1f + (abs(pos.velocity) * 0.025f).coerceAtMost(0.08f)
+              scaleX = stretch * indicatorScale
+              scaleY = indicatorScale
+            }
             .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
         )
       }
@@ -506,7 +581,11 @@ private fun GlassTabBar(
               .fillMaxHeight()
               .graphicsLayer {
                 val p = if (dragging) dragPos else pos.value
-                alpha = 0.55f + 0.45f * (1f - min(1f, abs(p - index)))
+                val near = 1f - min(1f, abs(p - index))
+                alpha = 0.55f + 0.45f * near
+                val sc = 1f + 0.1f * near
+                scaleX = sc
+                scaleY = sc
               },
             contentAlignment = Alignment.Center,
           ) {
