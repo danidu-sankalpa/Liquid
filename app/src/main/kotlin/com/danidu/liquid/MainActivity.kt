@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +81,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -151,7 +154,6 @@ fun LiquidApp() {
   var selectedTab by remember { mutableIntStateOf(0) }
   val listStates = tabs.map { rememberLazyListState() }
   var menuOpen by remember { mutableStateOf(false) }
-  var compact by remember { mutableStateOf(false) }
   val context = LocalContext.current
   val haptic = LocalHapticFeedback.current
   val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -160,23 +162,7 @@ fun LiquidApp() {
     if (menuOpen) menuOpen = false else selectedTab = 0
   }
 
-  // Scrolling down shrinks the bottom bar into a compact pill, scrolling up expands it again (iOS style).
   val activeList = listStates[selectedTab]
-  LaunchedEffect(activeList) {
-    var lastIndex = activeList.firstVisibleItemIndex
-    var lastOffset = activeList.firstVisibleItemScrollOffset
-    snapshotFlow { activeList.firstVisibleItemIndex to activeList.firstVisibleItemScrollOffset }
-      .collect { (index, offset) ->
-        val delta = (index - lastIndex) * 10_000 + (offset - lastOffset)
-        when {
-          index == 0 && offset < 10 -> compact = false
-          delta > 8 -> compact = true
-          delta < -8 -> compact = false
-        }
-        lastIndex = index
-        lastOffset = offset
-      }
-  }
 
   Box(Modifier.fillMaxSize()) {
     // Source layer: everything that should be sampled by the glass controls.
@@ -217,20 +203,14 @@ fun LiquidApp() {
 
       GlassBox(
         liquidState = liquidState,
-        modifier = Modifier
-          .entrance(80)
-          .height(48.dp)
-          .animateContentSize(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow)),
+        modifier = Modifier.entrance(80).width(120.dp).height(48.dp),
       ) {
-        AnimatedContent(targetState = selectedTab, label = "title") { tab ->
-          Text(
-            text = tabs[tab].title,
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 16.sp,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 13.dp),
-          )
-        }
+        Text(
+          text = tabs[selectedTab].title,
+          color = Color.White,
+          fontWeight = FontWeight.SemiBold,
+          fontSize = 16.sp,
+        )
       }
 
       GlassButton(
@@ -238,12 +218,7 @@ fun LiquidApp() {
         onClick = { menuOpen = !menuOpen },
         modifier = Modifier.entrance(160).width(72.dp).height(48.dp),
       ) {
-        val spread by animateFloatAsState(
-          targetValue = if (menuOpen) 8f else 5f,
-          animationSpec = BouncySpring,
-          label = "dots",
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(spread.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
           repeat(3) { Box(Modifier.size(6.dp).background(Color.White, CircleShape)) }
         }
       }
@@ -292,7 +267,6 @@ fun LiquidApp() {
             if (it != selectedTab) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             selectedTab = it
           },
-          compact = compact,
         )
       }
       GlassButton(
@@ -306,11 +280,11 @@ fun LiquidApp() {
   }
 }
 
-/** Light frosted menu card (top icon row, divider, label + trailing icon rows). */
+/** Dark frosted menu card (top icon row, divider, label + trailing icon rows). */
 @Composable
 private fun FrostedMenu(liquidState: LiquidState, onAction: (String) -> Unit) {
   val menuShape = RoundedCornerShape(28.dp)
-  val ink = Color(0xFF111111)
+  val ink = Color.White
   Column(
     Modifier
       .width(260.dp)
@@ -321,16 +295,16 @@ private fun FrostedMenu(liquidState: LiquidState, onAction: (String) -> Unit) {
         spotColor = Color.Black.copy(alpha = 0.35f),
       )
       .liquid(liquidState) {
-        // Blur-only frost (no lens) + heavy white tint = milky glass card.
+        // Blur-only frost (no lens) + dark tint = dark glass card.
         frost = 28.dp
         shape = menuShape
         refraction = 0f
         curve = 0f
         edge = 0f
-        tint = Color.White.copy(alpha = 0.86f)
+        tint = Color(0xFF1C1C1E).copy(alpha = 0.82f)
         saturation = 1.2f
       }
-      .border(1.dp, Color.White.copy(alpha = 0.9f), menuShape)
+      .border(1.dp, Color.White.copy(alpha = 0.16f), menuShape)
       .padding(vertical = 8.dp),
   ) {
     Row(
@@ -452,47 +426,27 @@ private fun GlassTabBar(
   liquidState: LiquidState,
   selected: Int,
   onSelect: (Int) -> Unit,
-  compact: Boolean,
   modifier: Modifier = Modifier,
 ) {
   val density = LocalDensity.current
   val scope = rememberCoroutineScope()
   val padPx = with(density) { 6.dp.toPx() }
+  val last = tabs.lastIndex
   var barWidthPx by remember { mutableIntStateOf(0) }
-  var pressed by remember { mutableStateOf(false) }
-  // Indicator position in "tab index" units (0f..2f). Animated with a bouncy spring.
+  // Indicator position in "tab index" units. `pos` is animated, `dragPos` follows the finger directly.
   val pos = remember { Animatable(selected.toFloat()) }
+  var dragging by remember { mutableStateOf(false) }
+  var dragPos by remember { mutableFloatStateOf(selected.toFloat()) }
   val tabWidthPx = if (barWidthPx > 0) (barWidthPx - 2 * padPx) / tabs.size else 0f
   val tabWidthDp = with(density) { tabWidthPx.toDp() }
-  val settle = spring<Float>(dampingRatio = 0.6f, stiffness = 260f)
+  // Barely bouncy so the indicator never overshoots outside the bar.
+  val settle = spring<Float>(dampingRatio = 0.85f, stiffness = 380f)
 
   LaunchedEffect(selected) { pos.animateTo(selected.toFloat(), settle) }
 
-  val widthFraction by animateFloatAsState(
-    targetValue = if (compact) 0.75f else 1f,
-    animationSpec = spring(dampingRatio = 0.75f, stiffness = 300f),
-    label = "barWidth",
-  )
-  val barScale by animateFloatAsState(
-    targetValue = if (pressed) 1.03f else 1f,
-    animationSpec = BouncySpring,
-    label = "barScale",
-  )
-  val indicatorScale by animateFloatAsState(
-    targetValue = if (pressed) 1.08f else 1f,
-    animationSpec = BouncySpring,
-    label = "indicatorScale",
-  )
-
   GlassBox(
     liquidState = liquidState,
-    modifier = modifier
-      .fillMaxWidth(widthFraction)
-      .height(64.dp)
-      .graphicsLayer {
-        scaleX = barScale
-        scaleY = barScale
-      },
+    modifier = modifier.fillMaxWidth().height(64.dp),
     contentAlignment = Alignment.TopStart,
   ) {
     Box(
@@ -501,56 +455,46 @@ private fun GlassTabBar(
         .onSizeChanged { barWidthPx = it.width }
         .pointerInput(tabWidthPx) {
           if (tabWidthPx <= 0f) return@pointerInput
-          detectTapGestures(
-            onPress = {
-              pressed = true
-              tryAwaitRelease()
-              pressed = false
-            },
-            onTap = { offset ->
-              val index = ((offset.x - padPx) / tabWidthPx).toInt().coerceIn(0, tabs.lastIndex)
-              onSelect(index)
-              scope.launch { pos.animateTo(index.toFloat(), settle) }
-            },
-          )
+          detectTapGestures { offset ->
+            onSelect(((offset.x - padPx) / tabWidthPx).toInt().coerceIn(0, last))
+          }
         }
-        .pointerInput(tabWidthPx, selected) {
+        .pointerInput(tabWidthPx) {
           if (tabWidthPx <= 0f) return@pointerInput
           detectHorizontalDragGestures(
-            onDragStart = { pressed = true },
+            onDragStart = {
+              dragPos = pos.value
+              dragging = true
+            },
             onDragEnd = {
-              pressed = false
-              val target = pos.value.roundToInt().coerceIn(0, tabs.lastIndex)
-              onSelect(target)
-              scope.launch { pos.animateTo(target.toFloat(), settle) }
+              dragging = false
+              val target = dragPos.roundToInt().coerceIn(0, last)
+              scope.launch {
+                pos.snapTo(dragPos)
+                onSelect(target)
+                pos.animateTo(target.toFloat(), settle)
+              }
             },
-            onDragCancel = {
-              pressed = false
-              scope.launch { pos.animateTo(selected.toFloat(), settle) }
-            },
+            onDragCancel = { dragging = false },
             onHorizontalDrag = { change, dragAmount ->
               change.consume()
-              scope.launch {
-                pos.snapTo((pos.value + dragAmount / tabWidthPx).coerceIn(-0.25f, tabs.lastIndex + 0.25f))
-              }
+              dragPos = (dragPos + dragAmount / tabWidthPx).coerceIn(0f, last.toFloat())
             },
           )
         },
     ) {
-      // Selection indicator: a thin outlined pill (no fill, so a black bar never turns gray).
+      // Selection indicator: a thin outlined pill. Fixed size (no squash/stretch) and clamped inside the bar.
       if (tabWidthPx > 0f) {
         Box(
           Modifier
             .padding(vertical = 6.dp)
-            .offset { IntOffset((padPx + pos.value * tabWidthPx).roundToInt(), 0) }
+            .offset {
+              val p = (if (dragging) dragPos else pos.value).coerceIn(0f, last.toFloat())
+              IntOffset((padPx + p * tabWidthPx).roundToInt(), 0)
+            }
             .width(tabWidthDp)
             .fillMaxHeight()
-            .graphicsLayer {
-              val stretch = 1f + (abs(pos.velocity) * 0.1f).coerceAtMost(0.35f)
-              scaleX = stretch * indicatorScale
-              scaleY = (1f / sqrt(stretch)) * indicatorScale
-            }
-            .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
         )
       }
 
@@ -561,11 +505,8 @@ private fun GlassTabBar(
               .weight(1f)
               .fillMaxHeight()
               .graphicsLayer {
-                val near = 1f - min(1f, abs(pos.value - index))
-                alpha = 0.55f + 0.45f * near
-                val s = 1f + 0.1f * near
-                scaleX = s
-                scaleY = s
+                val p = if (dragging) dragPos else pos.value
+                alpha = 0.55f + 0.45f * (1f - min(1f, abs(p - index)))
               },
             contentAlignment = Alignment.Center,
           ) {
@@ -614,41 +555,43 @@ private fun PhotoCard(seed: Int, label: String) {
   }
 }
 
-/** Draws a fake landscape "photo" from a seed: gradient sky, sun, bokeh circles and mountains. */
+/** Fake landscape "photo" from a seed. Geometry is built once (drawWithCache), then only replayed. */
 @Composable
 private fun FakePhoto(seed: Int, modifier: Modifier = Modifier) {
-  Canvas(modifier) {
-    val rnd = Random(seed)
-    val (c1, c2) = palettes[Math.floorMod(seed, palettes.size)]
-    val w = size.width
-    val h = size.height
-    drawRect(Brush.linearGradient(listOf(c1, c2), start = Offset.Zero, end = Offset(w, h)))
-    repeat(8) {
-      drawCircle(
-        color = Color.White.copy(alpha = 0.05f + rnd.nextFloat() * 0.12f),
-        radius = 20f + rnd.nextFloat() * 110f,
-        center = Offset(rnd.nextFloat() * w, rnd.nextFloat() * h * 0.7f),
-      )
-    }
-    drawCircle(
-      Color.White.copy(alpha = 0.85f),
-      radius = h * 0.09f,
-      center = Offset(w * (0.2f + rnd.nextFloat() * 0.6f), h * 0.28f),
-    )
-    for (layer in 0 until 3) {
-      val base = h * (0.62f + layer * 0.12f)
-      val path = Path().apply {
-        moveTo(0f, h)
-        lineTo(0f, base)
-        var x = 0f
-        while (x < w) {
-          x += w / 6f
-          lineTo(x, base - rnd.nextFloat() * h * 0.28f)
-        }
-        lineTo(w, h)
-        close()
+  Spacer(
+    modifier.drawWithCache {
+      val rnd = Random(seed)
+      val (c1, c2) = palettes[Math.floorMod(seed, palettes.size)]
+      val w = size.width
+      val h = size.height
+      val sky = Brush.linearGradient(listOf(c1, c2), start = Offset.Zero, end = Offset(w, h))
+      val bokeh = List(8) {
+        val color = Color.White.copy(alpha = 0.05f + rnd.nextFloat() * 0.12f)
+        val radius = 20f + rnd.nextFloat() * 110f
+        Triple(color, radius, Offset(rnd.nextFloat() * w, rnd.nextFloat() * h * 0.7f))
       }
-      drawPath(path, Color.Black.copy(alpha = 0.18f + layer * 0.14f))
-    }
-  }
+      val sunCenter = Offset(w * (0.2f + rnd.nextFloat() * 0.6f), h * 0.28f)
+      val mountains = List(3) { layer ->
+        val base = h * (0.62f + layer * 0.12f)
+        val path = Path().apply {
+          moveTo(0f, h)
+          lineTo(0f, base)
+          var x = 0f
+          while (x < w) {
+            x += w / 6f
+            lineTo(x, base - rnd.nextFloat() * h * 0.28f)
+          }
+          lineTo(w, h)
+          close()
+        }
+        path to Color.Black.copy(alpha = 0.18f + layer * 0.14f)
+      }
+      onDrawBehind {
+        drawRect(sky)
+        bokeh.forEach { (color, radius, center) -> drawCircle(color, radius, center) }
+        drawCircle(Color.White.copy(alpha = 0.85f), radius = h * 0.09f, center = sunCenter)
+        mountains.forEach { (path, color) -> drawPath(path, color) }
+      }
+    },
+  )
 }
