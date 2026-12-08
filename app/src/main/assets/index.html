@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Player</title>
+<style>
+  :root { --bg:#0b0b12; --glow:rgba(120,90,255,.45); --accent:#8b6cff; --panel:rgba(255,255,255,.06); }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; }
+  body {
+    background:radial-gradient(circle at 50% 30%,#1a1633 0%,var(--bg) 70%);
+    display:flex; align-items:center; justify-content:center; padding:16px;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:#fff;
+  }
+
+  /* ---------- pages ---------- */
+  .page { display:none; width:100%; }
+  .page.active { display:block; animation:fade .3s ease; }
+  @keyframes fade { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+  #page1 { max-width:520px; }
+  #page2 { max-width:900px; }
+
+  /* ---------- page 1 ---------- */
+  .card {
+    padding:28px 22px; border-radius:22px; background:var(--panel);
+    border:1px solid rgba(255,255,255,.08); backdrop-filter:blur(10px);
+    box-shadow:0 20px 80px rgba(120,90,255,.18);
+  }
+  h1 { font-size:22px; margin-bottom:6px; }
+  .sub { color:#c9c5e6; font-size:14px; margin-bottom:18px; line-height:1.5; }
+  .field { display:flex; gap:8px; }
+  input[type=text] {
+    flex:1; min-width:0; height:48px; padding:0 14px; border-radius:14px;
+    border:1px solid rgba(255,255,255,.12); background:rgba(0,0,0,.3); color:#fff;
+    font-size:16px; outline:none; font-family:inherit;
+  }
+  input[type=text]:focus { border-color:var(--accent); }
+  .hint { min-height:20px; margin:10px 2px 0; font-size:13px; color:#c9c5e6; }
+  .hint.bad { color:#ff8a9b; }
+  .hint.ok { color:#8fe3b0; }
+  .primary { width:100%; margin-top:16px; height:50px; background:var(--accent); border-radius:14px; font-size:16px; }
+  .primary:active { background:#7459f0; }
+  .primary:disabled { opacity:.4; cursor:not-allowed; }
+
+  /* ---------- page 2 ---------- */
+  .topbar { margin-bottom:12px; }
+  .player {
+    position:relative; width:100%; aspect-ratio:16/9; border-radius:20px; overflow:hidden; background:#000;
+    box-shadow:0 0 0 1px rgba(255,255,255,.08),0 20px 80px var(--glow);
+  }
+  /* Iframe is 3x taller than the frame: the video sits in the middle (no zoom),
+     and YouTube's title bar / logo / share row fall outside the visible frame. */
+  .player iframe { position:absolute; left:0; top:-100%; width:100%; height:300%; border:0; pointer-events:none; }
+  .cover { position:absolute; inset:0; z-index:4; pointer-events:none; transition:opacity .6s ease;
+    display:flex; align-items:center; justify-content:center; }
+  .cover.hide { opacity:0; }
+  .cover { --gap:86px; --cs:58px; --ss:38px; }
+  .cover.hide #prev, .cover.hide #next { pointer-events:none; }
+  /* even when hidden, the centre button still works: tap there = play / pause */
+  .cover.hide #play { pointer-events:auto; }
+  /* our three buttons sit right on top of YouTube's prev / pause / next */
+  .cover button { position:absolute; top:50%; transform:translate(-50%,-50%); min-width:0; padding:0; border-radius:50%;
+    pointer-events:auto; background:#241c4a; border:1px solid rgba(255,255,255,.12); flex-direction:column; gap:0;
+    box-shadow:0 3px 16px rgba(0,0,0,.45); }
+  .cover button:active { transform:translate(-50%,-50%) scale(.93); }
+  .cover #prev { left:calc(50% - var(--gap)); width:var(--ss); height:var(--ss); }
+  .cover #next { left:calc(50% + var(--gap)); width:var(--ss); height:var(--ss); }
+  .cover #play { left:50%; width:var(--cs); height:var(--cs); background:var(--accent); border:0; }
+  .cover #prev svg, .cover #next svg { width:34%; height:auto; }
+  .cover #play svg { width:44%; height:auto; }
+  .cover .lbl { font-size:9px; margin-top:-2px; }
+  /* double-tap skip feedback */
+  .tapfx { position:absolute; top:50%; z-index:5; transform:translateY(-50%); padding:5px 10px; border-radius:20px;
+    background:rgba(18,15,38,.45); font-weight:600; font-size:12px; opacity:0; pointer-events:none; transition:opacity .15s; }
+  .tapfx.on { opacity:.65; }
+  #fxL { left:8%; } #fxR { right:8%; }
+  .shield { position:absolute; inset:0; z-index:3; background:transparent; touch-action:manipulation; }
+  /* error overlay (video can't be embedded, API failed to load, ...) */
+  .err { position:absolute; inset:0; z-index:6; display:none; align-items:center; justify-content:center;
+    text-align:center; padding:20px; background:rgba(11,11,18,.92); font-size:15px; line-height:1.6; color:#ffb3bf; }
+  .err.on { display:flex; }
+
+  .controls {
+    margin-top:14px; padding:14px 16px 12px; border-radius:18px;
+    background:var(--panel); border:1px solid rgba(255,255,255,.08); backdrop-filter:blur(10px);
+  }
+  .progress-row { display:flex; align-items:center; gap:10px; font-size:12px; color:#c9c5e6; font-variant-numeric:tabular-nums; }
+  .bar { position:relative; flex:1; height:22px; display:flex; align-items:center; touch-action:none; cursor:pointer; }
+  .track { width:100%; height:5px; border-radius:5px; background:rgba(255,255,255,.18); position:relative; }
+  .fill { position:absolute; left:0; top:0; bottom:0; width:0%; border-radius:5px; background:linear-gradient(90deg,#6f55ff,#b49bff); }
+  .knob { position:absolute; top:50%; left:0%; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; background:#fff; box-shadow:0 0 10px var(--glow); }
+  .buttons { display:flex; align-items:center; justify-content:center; gap:10px; margin-top:8px; }
+  button {
+    border:0; background:rgba(255,255,255,.08); color:#fff; height:44px; min-width:44px; padding:0 12px;
+    border-radius:14px; font-size:14px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:4px;
+    cursor:pointer; transition:background .15s, transform .1s; font-family:inherit;
+  }
+  button:active { transform:scale(.93); background:rgba(255,255,255,.18); }
+  button svg { width:22px; height:22px; fill:currentColor; }
+  #speed { min-width:56px; }
+</style>
+</head>
+<body>
+
+<!-- ================= PAGE 1 : link ================= -->
+<section class="page active" id="page1">
+  <div class="card">
+    <h1>YouTube Player</h1>
+    <p class="sub">YouTube link එකක් paste කරලා Next ඔබන්න. Video එක ඊළඟ page එකේ play වෙනවා.</p>
+    <div class="field">
+      <input type="text" id="link" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="https://youtu.be/...">
+      <button id="paste" type="button" aria-label="Paste">Paste</button>
+    </div>
+    <div class="hint" id="hint"></div>
+    <button class="primary" id="nextBtn" type="button" disabled>Next</button>
+  </div>
+</section>
+
+<!-- ================= PAGE 2 : player ================= -->
+<section class="page" id="page2">
+  <div class="topbar">
+    <button id="back" type="button">&larr; වෙනත් link එකක්</button>
+  </div>
+  <div class="player" id="playerBox">
+    <div class="cover" id="cover">
+      <button id="prev" aria-label="Back 10s"><svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6 8.5 6V6l-8.5 6z"/></svg><span class="lbl">10</span></button>
+      <button id="play" aria-label="Play/Pause"><svg viewBox="0 0 24 24" id="playIcon"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+      <button id="next" aria-label="Forward 10s"><svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg><span class="lbl">10</span></button>
+    </div>
+    <div class="shield" id="shield"></div>
+    <div class="tapfx" id="fxL">⏪ 10s</div>
+    <div class="tapfx" id="fxR">10s ⏩</div>
+    <div class="err" id="err"></div>
+    <!-- the YouTube iframe is inserted here by startPlayer() -->
+  </div>
+
+  <div class="controls">
+    <div class="progress-row">
+      <span id="cur">0:00</span>
+      <div class="bar" id="bar">
+        <div class="track"><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div>
+      </div>
+      <span id="dur">0:00</span>
+    </div>
+    <div class="buttons">
+      <button id="speed" aria-label="Speed">1x</button>
+    </div>
+  </div>
+</section>
+
+<script>
+  var SKIP = 10;
+  var SPEEDS = [0.5, 1, 1.5, 2];
+  var ICON_PLAY  = '<path d="M8 5v14l11-7z"/>';
+  var ICON_PAUSE = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // PARSE-START
+  // Accepts watch?v=, youtu.be/, /shorts/, /embed/, /live/, m. / music. hosts, or a bare 11-char id.
+  function parseId(s) {
+    s = (s || '').trim();
+    if (/^[\w-]{11}$/.test(s)) return s;
+    var u;
+    try { u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s); } catch (e) { return null; }
+    var h = u.hostname.replace(/^www\.|^m\.|^music\./, '');
+    var id = null;
+    if (h === 'youtu.be') {
+      id = u.pathname.slice(1).split('/')[0];
+    } else if (h === 'youtube.com' || h === 'youtube-nocookie.com') {
+      if (u.pathname === '/watch') {
+        id = u.searchParams.get('v');
+      } else {
+        var m = u.pathname.match(/^\/(embed|shorts|live|v)\/([\w-]{11})/);
+        if (m) id = m[2];
+      }
+    }
+    return (id && /^[\w-]{11}$/.test(id)) ? id : null;
+  }
+  // PARSE-END
+
+  // ================= page switching =================
+  function showPage(n) {
+    $('page1').classList.toggle('active', n === 1);
+    $('page2').classList.toggle('active', n === 2);
+  }
+
+  // ================= page 1 =================
+  var linkEl = $('link'), hintEl = $('hint'), nextBtn = $('nextBtn');
+
+  function validate() {
+    var v = linkEl.value.trim();
+    var id = parseId(v);
+    nextBtn.disabled = !id;
+    if (!v) { hintEl.className = 'hint'; hintEl.textContent = ''; }
+    else if (id) { hintEl.className = 'hint ok'; hintEl.textContent = '✓ Video ID: ' + id; }
+    else { hintEl.className = 'hint bad'; hintEl.textContent = 'මේක valid YouTube link එකක් නෙවෙයි.'; }
+    return id;
+  }
+  linkEl.addEventListener('input', validate);
+  linkEl.addEventListener('keydown', function (e) { if (e.key === 'Enter') goNext(); });
+  $('paste').addEventListener('click', function () {
+    if (window.AndroidBridge) { linkEl.value = (AndroidBridge.getClipboard() || '').trim(); validate(); return; }
+    if (!navigator.clipboard || !navigator.clipboard.readText) { linkEl.focus(); return; }
+    navigator.clipboard.readText().then(function (t) { linkEl.value = (t || '').trim(); validate(); }).catch(function () { linkEl.focus(); });
+  });
+  nextBtn.addEventListener('click', goNext);
+
+  function goNext() {
+    var id = validate();
+    if (!id) return;
+    showPage(2);
+    if (apiReady) startPlayer(id);
+    else if (apiFailed) showErr('YouTube player API එක load වුණේ නෑ. Internet connection එක බලන්න.');
+    else pendingId = id;
+  }
+
+  $('back').addEventListener('click', function () {
+    pendingId = null;
+    stopPlayer();
+    showPage(1);
+  });
+
+  // ================= YouTube IFrame API =================
+  var apiReady = false, apiFailed = false, pendingId = null;
+  var player = null, ready = false;
+  var dragging = false, speedIdx = 1, unmuted = false, coverTimer, progTimer;
+  var cover = $('cover'), shield = $('shield'), box = $('playerBox');
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  tag.onerror = function () { apiFailed = true; if ($('page2').classList.contains('active')) showErr('YouTube player API එක load වුණේ නෑ. Internet connection එක බලන්න.'); };
+  document.head.appendChild(tag);
+
+  function onYouTubeIframeAPIReady() {
+    apiReady = true;
+    if (pendingId) { var id = pendingId; pendingId = null; startPlayer(id); }
+  }
+
+  function showErr(msg) { var e = $('err'); e.textContent = msg; e.classList.add('on'); }
+  function hideErr() { $('err').classList.remove('on'); }
+
+  function resetUI() {
+    $('fill').style.width = '0%'; $('knob').style.left = '0%';
+    $('cur').textContent = '0:00'; $('dur').textContent = '0:00';
+    speedIdx = 1; $('speed').textContent = '1x';
+    unmuted = false; dragging = false; lastTap = 0;
+    clearTimeout(tapTimer); clearTimeout(coverTimer);
+    $('playIcon').innerHTML = ICON_PAUSE;
+    cover.style.transition = 'opacity .12s ease';
+    cover.classList.remove('hide');
+    hideErr();
+  }
+
+  function startPlayer(id) {
+    stopPlayer();
+    resetUI();
+    var f = document.createElement('iframe');
+    f.id = 'ytframe';
+    f.title = 'YouTube video player';
+    f.setAttribute('frameborder', '0');
+    f.allow = 'autoplay; encrypted-media; picture-in-picture';
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    var origin = /^https?:$/.test(location.protocol) ? '&origin=' + encodeURIComponent(location.origin) : '';
+    f.src = 'https://www.youtube.com/embed/' + id +
+      '?enablejsapi=1&controls=0&autoplay=1&mute=1&loop=1&playlist=' + id +
+      '&disablekb=1&fs=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3' + origin;
+    box.insertBefore(f, box.firstChild);
+
+    player = new YT.Player(f, {
+      events: {
+        onReady: function (e) {
+          if (e.target !== player) return;
+          ready = true;
+          e.target.mute(); e.target.playVideo();
+          clearInterval(progTimer);
+          progTimer = setInterval(updateProgress, 250);
+          // if autoplay got blocked, try once more
+          setTimeout(function () { if (player === e.target && ready && !isPlaying()) { e.target.mute(); e.target.playVideo(); } }, 2500);
+        },
+        onStateChange: function (e) {
+          if (e.target !== player) return;
+          var S = YT.PlayerState;
+          var playing = e.data === S.PLAYING || e.data === S.BUFFERING;
+          $('playIcon').innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+          if (e.data === S.PLAYING) { hideCoverLater(4000); }
+          if (e.data === S.PAUSED || (e.data === S.BUFFERING && Date.now() > skipUntil)) { showCover(); }   // keep YouTube's paused UI hidden
+        },
+        onError: function (e) {
+          if (e.target !== player) return;
+          var c = e.data, msg;
+          if (c === 101 || c === 150) msg = 'මේ video එක embed කරන්න අවසර නෑ (owner disable කරලා).';
+          else if (c === 100) msg = 'Video එක හොයාගන්න බෑ — private හෝ delete කරලා වෙන්න පුලුවන්.';
+          else if (c === 2) msg = 'Video ID එක වැරදියි.';
+          else msg = 'Video එක play කරන්න බැරි වුණා (error ' + c + ').';
+          showErr(msg + '\n"← වෙනත් link එකක්" ඔබලා වෙන එකක් try කරන්න.');
+        }
+      }
+    });
+  }
+
+  function stopPlayer() {
+    clearInterval(progTimer); clearTimeout(coverTimer); clearTimeout(tapTimer);
+    ready = false;
+    if (player) { try { player.destroy(); } catch (e) {} }
+    player = null;
+    var old = $('ytframe');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+  }
+
+  // ================= player UI (same logic as the original) =================
+  function isPlaying() { return player.getPlayerState() === YT.PlayerState.PLAYING; }
+  function live() { return player && ready; }
+
+  function fmt(t) {
+    t = Math.max(0, Math.floor(t || 0));
+    var m = Math.floor(t / 60), s = t % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  // ---- cover helpers (hides YouTube's own overlay) ----
+  function showCover() {
+    clearTimeout(coverTimer);
+    cover.style.transition = 'opacity .12s ease';
+    cover.classList.remove('hide');
+  }
+  function hideCoverLater(ms) {
+    clearTimeout(coverTimer);
+    coverTimer = setTimeout(function () {
+      if (live() && isPlaying()) {
+        cover.style.transition = 'opacity .6s ease';
+        cover.classList.add('hide');
+      }
+    }, ms);
+  }
+
+  function updateProgress() {
+    if (!live() || dragging || !player.getDuration) return;
+    var d = player.getDuration() || 0, c = player.getCurrentTime() || 0;
+    var pct = d ? (c / d) * 100 : 0;
+    $('fill').style.width = pct + '%';
+    $('knob').style.left = pct + '%';
+    $('cur').textContent = fmt(c);
+    $('dur').textContent = fmt(d);
+  }
+
+  // Shield: swallow taps / long-press so YouTube never sees them.
+  // (no touchstart preventDefault: that can cancel the click on some phones;
+  //  touch-action:manipulation in CSS already stops double-tap zoom)
+  ['click', 'contextmenu'].forEach(function (ev) {
+    shield.addEventListener(ev, function (e) { e.preventDefault(); });
+  });
+
+  // Tap the video -> play / pause.  Double-tap left / right half -> skip back / forward.
+  var lastTap = 0, tapTimer, skipUntil = 0;
+  function flashFx(id) {
+    var el = $(id); el.classList.add('on');
+    clearTimeout(el._t); el._t = setTimeout(function () { el.classList.remove('on'); }, 600);
+  }
+  function doSkip(forward) {
+    tryUnmute();
+    skipUntil = Date.now() + 1800;          // don't pop the buttons up because of this seek
+    var t = player.getCurrentTime() + (forward ? SKIP : -SKIP);
+    t = Math.max(0, Math.min(player.getDuration() || t, t));
+    player.seekTo(t, true); updateProgress();
+    flashFx(forward ? 'fxR' : 'fxL');
+  }
+  shield.addEventListener('click', function (ev) {
+    if (!live()) return;
+    var now = Date.now();
+    var r = shield.getBoundingClientRect();
+    var forward = (ev.clientX - r.left) > r.width / 2;
+    if (now - lastTap < 320) {              // 2nd (or 3rd, 4th...) quick tap
+      clearTimeout(tapTimer);
+      lastTap = now;
+      doSkip(forward);
+      return;
+    }
+    lastTap = now;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(function () { $('play').onclick(); }, 320);
+  });
+
+  // Wraps every button: plays sound on first press, covers YouTube's overlay.
+  function act(fn) {
+    return function () {
+      if (!live()) return;
+      showCover();
+      fn();
+      hideCoverLater(4000);
+    };
+  }
+  function tryUnmute() {
+    if (!unmuted) { player.unMute(); player.setVolume(100); unmuted = true; }
+  }
+  function ensurePlaying() {
+    // after a play request, verify; if blocked, retry muted so it always plays
+    var p = player;
+    setTimeout(function () {
+      if (player !== p || !ready) return;
+      var st = p.getPlayerState();
+      if (st !== YT.PlayerState.PLAYING && st !== YT.PlayerState.BUFFERING) {
+        p.mute(); unmuted = false; p.playVideo();
+      }
+    }, 900);
+  }
+
+  $('play').onclick = act(function () {
+    if (isPlaying()) {
+      player.pauseVideo();
+    } else {
+      tryUnmute();
+      player.playVideo();
+      ensurePlaying();
+    }
+  });
+  $('prev').onclick = act(function () {
+    tryUnmute();
+    player.seekTo(Math.max(0, player.getCurrentTime() - SKIP), true); updateProgress();
+  });
+  $('next').onclick = act(function () {
+    tryUnmute();
+    player.seekTo(Math.min(player.getDuration(), player.getCurrentTime() + SKIP), true); updateProgress();
+  });
+  $('speed').onclick = act(function () {
+    speedIdx = (speedIdx + 1) % SPEEDS.length;
+    player.setPlaybackRate(SPEEDS[speedIdx]);
+    $('speed').textContent = SPEEDS[speedIdx] + 'x';
+  });
+
+  // Progress bar: tap or drag
+  var bar = $('bar'), target = 0;
+  function seekFromEvent(ev) {
+    var r = bar.getBoundingClientRect();
+    var pct = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+    $('fill').style.width = pct * 100 + '%';
+    $('knob').style.left = pct * 100 + '%';
+    var d = player.getDuration() || 0;
+    $('cur').textContent = fmt(pct * d);
+    return pct * d;
+  }
+  bar.addEventListener('pointerdown', function (ev) {
+    if (!live()) return;
+    dragging = true; bar.setPointerCapture(ev.pointerId); target = seekFromEvent(ev);
+  });
+  bar.addEventListener('pointermove', function (ev) { if (dragging) target = seekFromEvent(ev); });
+  function endDrag() {
+    if (!dragging) return; dragging = false;
+    act(function () { tryUnmute(); player.seekTo(target, true); })();
+  }
+  bar.addEventListener('pointerup', endDrag);
+  bar.addEventListener('pointercancel', endDrag);
+</script>
+</body>
+</html>
