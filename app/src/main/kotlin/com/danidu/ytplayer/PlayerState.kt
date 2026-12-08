@@ -77,7 +77,7 @@ class PlayerState {
   }
 
   companion object {
-    val RATES = floatArrayOf(0.5f, 1f, 1.5f, 2f)
+    val RATES = listOf(0.5f, 1f, 1.5f, 2f)
   }
 }
 
