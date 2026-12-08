@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>player</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; }
+  #box { position:absolute; inset:0; overflow:hidden; background:#000; }
+  /* Iframe is 3x taller than the frame: the video sits in the middle (no zoom),
+     and YouTube's title bar / logo / share row fall outside the visible frame. */
+  #box iframe { position:absolute; left:0; top:-100%; width:100%; height:300%; border:0; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="box"></div>
+<script>
+  // This page is only the video surface. All UI lives in the Android (Compose) app,
+  // which drives the player through ytPlay / ytPause / ytSeek / ytRate and
+  // receives state through the "Native" bridge (onReady / onState / onTime / onError).
+  var player = null, ready = false, unmuted = false;
+  var VID = new URLSearchParams(location.search).get('v');
+
+  function N() { return window.Native; }
+
+  (function init() {
+    if (!VID) { if (N()) N().onError(2); return; }
+    var f = document.createElement('iframe');
+    f.id = 'ytframe';
+    f.title = 'YouTube video player';
+    f.setAttribute('frameborder', '0');
+    f.allow = 'autoplay; encrypted-media; picture-in-picture';
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    f.src = 'https://www.youtube.com/embed/' + VID +
+      '?enablejsapi=1&controls=0&autoplay=1&mute=1&loop=1&playlist=' + VID +
+      '&disablekb=1&fs=0&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3' +
+      '&origin=' + encodeURIComponent(location.origin);
+    document.getElementById('box').appendChild(f);
+
+    var t = document.createElement('script');
+    t.src = 'https://www.youtube.com/iframe_api';
+    t.onerror = function () { if (N()) N().onError(-1); };
+    document.head.appendChild(t);
+  })();
+
+  function onYouTubeIframeAPIReady() {
+    player = new YT.Player('ytframe', {
+      events: {
+        onReady: function (e) {
+          ready = true;
+          e.target.mute(); e.target.playVideo();
+          N().onReady();
+          setInterval(function () {
+            N().onTime(player.getCurrentTime() || 0, player.getDuration() || 0);
+          }, 250);
+          // if autoplay got blocked, try once more
+          setTimeout(function () {
+            var s = player.getPlayerState();
+            if (s !== 1 && s !== 3) { e.target.mute(); e.target.playVideo(); }
+          }, 2500);
+        },
+        onStateChange: function (e) { N().onState(e.data); },
+        onError: function (e) { N().onError(e.data); }
+      }
+    });
+  }
+
+  function tryUnmute() {
+    if (!unmuted) { player.unMute(); player.setVolume(100); unmuted = true; }
+  }
+  function ytPlay() {
+    if (!ready) return;
+    tryUnmute();
+    player.playVideo();
+    // verify; if the browser blocked unmuted playback, fall back to muted so it always plays
+    var p = player;
+    setTimeout(function () {
+      if (player !== p) return;
+      var s = p.getPlayerState();
+      if (s !== 1 && s !== 3) { p.mute(); unmuted = false; p.playVideo(); }
+    }, 900);
+  }
+  function ytPause() { if (ready) player.pauseVideo(); }
+  function ytSeek(t) { if (!ready) return; tryUnmute(); player.seekTo(t, true); }
+  function ytRate(r) { if (ready) player.setPlaybackRate(r); }
+</script>
+</body>
+</html>
